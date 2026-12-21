@@ -19,6 +19,54 @@ do   -- running the script again replaces the old copy instead of stacking a sec
     end
 end
 local FH = {hd = setmetatable({}, {__mode = "k"})}   -- helper functions live here (keeps top-level locals under the 200 limit)
+FH.joinAt, FH.kickGuard = os.clock(), true
+-- KICK LOG: writes what was on when a kick happened (to FlurryKickLog.txt) so the cause can be found
+function FH.logKick(why)
+    pcall(function()
+        local on_ = {}
+        for k, v in pairs(FH.S or {}) do if v == true then on_[#on_ + 1] = k end end
+        table.sort(on_)
+        local line = string.format("[%.0fs after join] %s | on: %s | speed=%s carry=%s/%s lag=%s float=%s\n", os.clock() - FH.joinAt, tostring(why),
+            table.concat(on_, ","), tostring(FH.S and FH.S.speed), tostring(FH.S and FH.S.carrySpeed), tostring(FH.S and FH.S.carrySpeed2),
+            tostring(FH.S and FH.S.lagAmount), tostring(FH.S and FH.S.floatHeight))
+        pcall(print, "[Flurry kick log] " .. line)
+        if writefile then
+            local old = (isfile and isfile("FlurryKickLog.txt") and readfile("FlurryKickLog.txt")) or ""
+            writefile("FlurryKickLog.txt", old .. line)
+        end
+    end)
+end
+pcall(function()
+    game:GetService("GuiService").ErrorMessageChanged:Connect(function()   -- the disconnect / kick message the game shows
+        local m = game:GetService("GuiService"):GetErrorMessage()
+        if m and m ~= "" then FH.logKick("DISCONNECT: " .. m) end
+    end)
+end)
+-- KICK GUARD: installed before anything else so nothing can kick you in the first seconds after joining
+pcall(function()
+    if not (hookmetamethod and getnamecallmethod) then return end
+    local nc = newcclosure or function(f) return f end
+    local old
+    old = hookmetamethod(game, "__namecall", nc(function(self, ...)
+        if FH.kickGuard and ((self == LP) or (self == game)) then
+            local m = getnamecallmethod()
+            if (m == "Kick" or m == "kick" or m == "Shutdown" or m == "shutdown") and not (checkcaller and checkcaller()) then
+                FH.logKick("BLOCKED " .. m .. ": " .. tostring((...)) .. " | " .. tostring(debug.traceback()):sub(1, 300))
+                return nil
+            end
+        end
+        return old(self, ...)
+    end))
+end)
+pcall(function()
+    if hookfunction and newcclosure then
+        local oldKick
+        oldKick = hookfunction(LP.Kick, newcclosure(function(self, ...)
+            if FH.kickGuard and not (checkcaller and checkcaller()) then FH.logKick("BLOCKED Kick: " .. tostring((...))) return nil end
+            return oldKick(self, ...)
+        end))
+    end
+end)
 local KEYWORDS = {"steal", "grab", "collect", "pick", "take"}
 local HOME_RADIUS = 70
 local STEAL_RANGE = 14
@@ -41,7 +89,7 @@ for _, g in ipairs({parentGui, LP:FindFirstChildOfClass("PlayerGui")}) do
     if g and g:FindFirstChild("FlurrysHub") then g.FlurrysHub:Destroy() end
 end
 local S = {
-    speedOn = false, speed = 68, carryOn = true, stealForce = false, carryBypass = false, carrySpeed = 45, carrySpeed2 = 60, carryRamp = 8, carryDelay = 0,   -- speed right after a pickup, then the faster speed once you have moved carryRamp studs
+    speedOn = false, speed = 60, carryOn = true, stealForce = false, carryBypass = false, carrySpeed = 31, carrySpeed2 = 40, carryRamp = 18, carryDelay = 0,   -- speed right after a pickup, then the faster speed once you have moved carryRamp studs
     jumpOn = false, jump = 80,
     infJump = false,
     anchor = false, antiRagdoll = false,
@@ -70,15 +118,16 @@ local S = {
     uiScale = 1, lastTab = "Main",   -- menu size (Misc tab) and the tab that was open last time
     camNoclip = false,   -- camera passes through walls / objects instead of getting pushed in
     float = false, floatHeight = 10,   -- invisible floor under you that lifts you floatHeight studs above where you switched it on
-    lagOn = false, lagAmount = 0.6,   -- stronger lag
-    lagPulse = false, lagOnTime = 0.3, lagOffTime = 0.08,   -- long lag bursts, very short breaks
+    lagOn = false, lagAmount = 0.3,   -- moderate lag: very heavy lag gets you disconnected
+    lagPulse = false, lagOnTime = 0.3, lagOffTime = 0.2,   -- bursts with real breaks in between
     macroLoop = false, macroRelative = false,
     autoLoad = true,
     autoReturn = false,
     promptScale = 1.6,   -- size of the interaction buttons (1 = normal)
-    nearRange = 12, grabHold = 1.2, extraReach = true, reachDist = 17, grab2 = true, mobileGrab = game:GetService("UserInputService").TouchEnabled, nearInteract = true, stealTween = true, brTop3 = true, interactRange = 8, holdLoop = true,   -- nearRange was missing: it crashed the auto grab + main loop every frame
+    nearRange = 12, grabHold = 1.2, grabNear = false, extraReach = true, reachDist = 14, grab2 = true, mobileGrab = game:GetService("UserInputService").TouchEnabled, nearInteract = true, stealTween = true, brTop3 = true, interactRange = 8, holdLoop = true,   -- nearRange was missing: it crashed the auto grab + main loop every frame
     reachOn = false, reachStuds = 15,   -- use interaction buttons through walls, from 1-30 studs
 }
+FH.S = S
 local CONFIG_FILE = "FlurrysHub_config.json"
 local function saveConfig()
     if not writefile then return false end
@@ -107,16 +156,16 @@ end
 S.tinyAfterPotion, S.potionCooldown = false, 1.5
 S.reachOn, S.stealForce, S.capeOnSpeed, S.flyItems, S.interactPotion, S.slowZone = false, false, true, false, true, true
 local loadedConfig = loadConfig(false)
-if not S.boost1 then   -- one-time upgrade of older saved settings: stronger lag, faster steal speed, Anti Die on
-    S.boost1 = true
-    S.antiDie = true
-    S.lagAmount = math.max(tonumber(S.lagAmount) or 0, 0.6)
-    S.lagOnTime, S.lagOffTime = 0.3, 0.08
-    S.carrySpeed = math.max(tonumber(S.carrySpeed) or 0, 45)
-    S.carrySpeed2 = math.max(tonumber(S.carrySpeed2) or 0, 60)
-    S.carryRamp = math.min(tonumber(S.carryRamp) or 18, 8)
-    S.carryDelay = 0
-end
+-- Safety caps (old saved configs too): very high carry speed and very heavy lag are what get you kicked after a pickup
+S.boost1 = true
+S.reachDist = math.clamp(tonumber(S.reachDist) or 14, 5, 22)   -- the server checks how far away you steal from: past about 22 studs it kicks (old saved configs too)
+S.nearRange = math.clamp(tonumber(S.nearRange) or 12, 1, 15)
+S.lagOnPickup, S.lagOn, S.lagPulse = false, false, false   -- lag switching on by itself at a pickup is a top kick trigger: it stays off until you turn Packet Lagger on yourself
+S.carrySpeed = math.min(tonumber(S.carrySpeed) or 31, 55)
+S.carrySpeed2 = math.min(tonumber(S.carrySpeed2) or 40, 55)
+S.lagAmount = math.clamp(tonumber(S.lagAmount) or 0.3, 0.05, 0.5)
+S.lagOffTime = math.max(tonumber(S.lagOffTime) or 0.2, 0.2)
+S.antiDie = true
 S.nearInteract, S.autoTinySelf, S.autoRagdollSelf, S.lagOnPickup = false, false, false, false   -- Auto Grab / Auto Tiny / Auto Ragdoll / Auto Lag are removed: they never run
 S.stealTween = false   -- Tween Steal Speed is gone: stealing uses your regular speed settings again
 S.nearRange = math.clamp(tonumber(S.nearRange) or 12, 10, 15)   -- auto grab range is always 10-15 studs   -- nothing is forced on: every setting starts exactly as your saved config left it, or off if nothing was saved
@@ -650,6 +699,7 @@ task.spawn(function()
 end)
 FH.adSafe, FH.adTime = nil, 0
 function FH.antiDieTick()
+    if os.clock() - FH.joinAt < 6 then return end   -- quiet period right after joining
     if not S.antiDie or manualDeath then return end
     local char, hum, root = getChar()
     if not (char and hum and root) then return end
@@ -682,24 +732,6 @@ function FH.antiDieTick()
 end
 on(RunService.Heartbeat, function() pcall(FH.antiDieTick) end)
 on(RunService.Stepped, function() pcall(FH.antiDieTick) end)
-FH.kickGuard = true
-do
-    local ok = pcall(function()
-        if not (hookmetamethod and getnamecallmethod) then error("no hook") end
-        local old
-        old = hookmetamethod(game, "__namecall", function(self, ...)
-            if FH.kickGuard and self == LP then
-                local m = getnamecallmethod()
-                if (m == "Kick" or m == "kick") and not (checkcaller and checkcaller()) then
-                    FH.kicksBlocked = (FH.kicksBlocked or 0) + 1
-                    return nil
-                end
-            end
-            return old(self, ...)
-        end)
-    end)
-    if not ok then FH.kickGuardOff = true end
-end
 do
     local holder = make("Frame", {
         Size = UDim2.fromOffset(170, 30), Position = UDim2.new(1, -180, 0, 10),
@@ -1019,6 +1051,7 @@ function FH.findPotion()
     end
 end
 function FH.tryPotion()
+    if os.clock() < (FH.sizeShield or 0) then return end   -- never stack potions while the body is still resizing
     if FH.ih or holding or LP:GetAttribute("Stealing") == true then return end   -- equipping a tool cancels any hold in progress - never do it mid-interact
     if next(FH.manualHeld or {}) ~= nil then return end   -- you are holding a button yourself: leave the tools alone
     if os.clock() - (FH.manualPotionAt or -1e9) < 45 then return end   -- you used a Giant Potion yourself: no automatic one
@@ -1130,7 +1163,15 @@ do
         if not sc then lastScale = nil return end
         local v = sc.Value
         if lastScale and v < lastScale - 0.15 and v < 0.8 then FH.tinyLast = os.clock() end   -- shrank = Tiny was used
+        if lastScale and math.abs(v - lastScale) > 0.2 then FH.sizeShield = os.clock() + 3 end   -- size changed (Big Potion on or worn off): hands-off for 3 s
         lastScale = v
+        if os.clock() < (FH.sizeShield or 0) then   -- body is resizing: stop a fast fall / launch right away so the game does not see a jump
+            local _, _, r = getChar()
+            if r then
+                local vel = r.AssemblyLinearVelocity
+                if vel.Y < -25 or vel.Y > 40 then r.AssemblyLinearVelocity = Vector3.new(vel.X, 0, vel.Z) end
+            end
+        end
     end
     task.spawn(function()
         local t = 0
@@ -1222,8 +1263,8 @@ do
     quickBtn("Rocket Nearest", function() FH.doChatCommand("rocket", "Rocket") end)
     quickBtn("Balloon Nearest", function() FH.doChatCommand("balloon", "Balloon") end)
 end
-function FH.targetSpeed()
-    if carrying and S.stealForce then return S.carrySpeed2 end
+function FH.rawTargetSpeed()
+    if carrying and S.stealForce then return math.min(S.carrySpeed2, 55) end
     if carrying and S.carryOn then
         local _, _, r = getChar()
         local base = S.carrySpeed or 31   -- the speed you start at
@@ -1235,10 +1276,22 @@ function FH.targetSpeed()
         FH.rampPos = r.Position
         local span = math.max(1, S.carryRamp or 18)   -- studs it takes to get from the start speed to the end speed
         local frac = math.clamp((FH.rampStuds - (S.carryDelay or 0)) / span, 0, 1)   -- nothing changes until the delay is walked
-        return base + (S.carrySpeed2 - base) * frac
+        return math.min(base + (S.carrySpeed2 - base) * frac, 55)   -- carry speed tops out at 55
     end
     FH.rampPos = nil
-    return S.speedOn and S.speed or nil
+    return S.speedOn and math.min(tonumber(S.speed) or 16, 70) or nil   -- walk speed tops out at 70
+end
+-- speed changes are eased in (at most 30 speed per second) instead of jumping, e.g. at the moment of a pickup
+function FH.targetSpeed()
+    local target = FH.rawTargetSpeed()
+    if not target then FH.easeSpd, FH.easeAt = nil, nil return nil end
+    local now = os.clock()
+    local dt = math.min(now - (FH.easeAt or now), 0.1)
+    FH.easeAt = now
+    local cur = FH.easeSpd or math.min(target, 16)
+    cur = target > cur and math.min(target, cur + 30 * dt) or target
+    FH.easeSpd = cur
+    return cur
 end
 local function interact(p, isSteal)
     if not isSteal then fire(p) return end
@@ -2268,7 +2321,7 @@ on(UIS.JumpRequest, function()
     local _, hum, root = getChar()
     if not (hum and root) then return end
     if FH.flyNow() then return end
-    local power = S.jumpOn and S.jump or 50
+    local power = S.jumpOn and math.min(S.jump, 80) or 50   -- jump power never above 80
     local v = root.AssemblyLinearVelocity
     if S.infJump then
         if S.bypass then
@@ -2511,11 +2564,11 @@ slider(pMain, "Walk Speed", "speed", 16, 150)
 section(pMain, "Camera / Float")
 toggle(pMain, "Camera Noclip", "camNoclip", function(v) if not v then FH.camRestore() end end)
 toggle(pMain, "Float", "float")
-slider(pMain, "Float Height", "floatHeight", 1, 300)
+slider(pMain, "Float Height", "floatHeight", 1, 40)
 section(FH.pSteal, "Steal")
 toggle(FH.pSteal, "Auto Grab", "grab2", function() if FH.g3 then FH.g3.stop() end end)
 toggle(FH.pSteal, "Extra Steal Reach", "extraReach")
-slider(FH.pSteal, "Steal Reach", "reachDist", 5, 190)
+slider(FH.pSteal, "Steal Reach", "reachDist", 5, 22)
 toggle(FH.pSteal, "Carry Speed", "carryOn", function(v) if not v then local _, h = getChar() if h then h.WalkSpeed = 16 end end end)
 slider(FH.pSteal, "Speed From", "carrySpeed", 16, 150)
 slider(FH.pSteal, "Speed Until", "carrySpeed2", 16, 150)
@@ -3650,6 +3703,7 @@ on(RunService.Heartbeat, function(dt)
         end
     end
     if nearHome then ts = slowSpeed end
+    if os.clock() < (FH.sizeShield or 0) and not carrying then ts, nearHome = nil, false end   -- while the Big Potion is switching on / off: no speed changes
     if FH.flyNow() and not carrying then ts, nearHome = nil, false end   -- flyable item equipped: no speed override (Carry Speed always wins)
     if carrying and S.carryOn then
         if ts and not nearHome and not S.carryBypass and hum.MoveDirection.Magnitude > 0.5 then
@@ -3663,7 +3717,7 @@ on(RunService.Heartbeat, function(dt)
     end
     local carryBy = true   -- velocity based while carrying, so the game cannot reset it
     local holdingSpeed = carrying and (S.carryOn or S.stealForce)
-    local useBypass = holdingSpeed and carryBy or (not holdingSpeed and S.bypass)
+    local useBypass = holdingSpeed and carryBy or (not holdingSpeed and S.bypass)   -- normal Speed is plain WalkSpeed
     local tool = LP.Character and LP.Character:FindFirstChildOfClass("Tool")
     if tool and tool.Name:lower():find("laser", 1, true) and not S.speedOn and not carrying then
         ts, nearHome, useBypass, speedTouched = nil, false, false, false
@@ -3681,7 +3735,7 @@ on(RunService.Heartbeat, function(dt)
         if md.Magnitude > 0.05 and os.clock() >= (FH.flashUntil or 0) then
             root.AssemblyLinearVelocity = Vector3.new(md.X * slowSpeed, v.Y, md.Z * slowSpeed)
         end
-        if S.jumpOn then hum.UseJumpPower = true hum.JumpPower = S.jump end
+        if S.jumpOn then hum.UseJumpPower = true hum.JumpPower = math.min(S.jump, 80) end
     elseif tweenMove then
         FH.stealTarget, FH.forceSpeed, FH.bypassSpeed = nil, nil, nil
         FH.bypassHum, FH.bypassRoot = hum, root
@@ -3700,7 +3754,7 @@ on(RunService.Heartbeat, function(dt)
             if hit then dist = math.max(0, (hit.Position - root.Position).Magnitude - 1.8) end   -- never glide into a wall
             if dist > 0.001 then root.CFrame = root.CFrame + dir * dist end
         end
-        if S.jumpOn then hum.UseJumpPower = true hum.JumpPower = S.jump end
+        if S.jumpOn then hum.UseJumpPower = true hum.JumpPower = math.min(S.jump, 80) end
     elseif useBypass then
         FH.forceSpeed = nil
         FH.bypassSpeed, FH.bypassHum, FH.bypassRoot = nil, hum, root   -- (re)set below; the Stepped hook below re-applies it before every physics step
@@ -3727,13 +3781,18 @@ on(RunService.Heartbeat, function(dt)
         if ts then
             hum.WalkSpeed = ts
             speedTouched = true
+            local md = hum.MoveDirection
+            if S.float and md.Magnitude > 0.05 and not S.anchor then   -- floating: speed is also applied as velocity so it really works up there
+                local v = root.AssemblyLinearVelocity
+                root.AssemblyLinearVelocity = Vector3.new(md.X * ts, v.Y, md.Z * ts)
+            end
         elseif speedTouched then
             hum.WalkSpeed = 16
             speedTouched = false
         end
-        if S.jumpOn then hum.UseJumpPower = true hum.JumpPower = S.jump end
+        if S.jumpOn then hum.UseJumpPower = true hum.JumpPower = math.min(S.jump, 80) end
     end
-    if useBypass and not S.bypass and S.jumpOn then hum.UseJumpPower = true hum.JumpPower = S.jump end
+    if useBypass and not S.bypass and S.jumpOn then hum.UseJumpPower = true hum.JumpPower = math.min(S.jump, 80) end
     if S.anchor and not root.Anchored then root.Anchored = true end
     if os.clock() < (FH.flashUntil or 0) then hideHitbox()   -- hands-off during Flash
     elseif S.antiRagdoll then antiRagdoll(char, hum) else hideHitbox() end
@@ -4085,7 +4144,7 @@ do
             if not platform then return end
             local _, hum0, root0 = getChar()
             if not (hum0 and root0 and hum0.Health > 0) or not level or not baseY then FH.floatCleanup() return end
-            level = level - 16 * dt   -- smooth landing at the same gentle pace, instead of dropping you fast
+            level = level - 9 * dt   -- smooth landing at the same gentle pace, instead of dropping you fast
             if level <= baseY + 0.2 then FH.floatCleanup() return end
             platform.CFrame = CFrame.new(root0.Position.X, level - platform.Size.Y / 2, root0.Position.Z)
             return
@@ -4119,9 +4178,9 @@ do
             if hit and hit.Position.Y < ceiling then ceiling = hit.Position.Y end
         end
         local maxLevel = ceiling - charH - 0.3
-        local target = baseY + math.clamp(S.floatHeight or 10, 1, 300)
+        local target = baseY + math.clamp(S.floatHeight or 10, 1, 40)   -- never above 40 studs: very high floats get you kicked
         target = math.max(baseY, math.min(target, maxLevel))   -- blocked above? stop rising there
-        local step = 16 * dt   -- rises / sinks at a steady 16 studs per second, continuously - no stepping/snapping
+        local step = 9 * dt   -- rises / sinks at a gentle 9 studs per second (16+ looks like a teleport to the server), continuously - no stepping/snapping
         if level < target then level = math.min(target, level + step)
         elseif level > target then level = math.max(target, level - step) end
         platform.CFrame = CFrame.new(root.Position.X, level - platform.Size.Y / 2, root.Position.Z)
@@ -4129,7 +4188,7 @@ do
         if sink > 0.05 then
             if not Workspace:Raycast(rp, Vector3.new(0, sink + charH + 0.5, 0), params) then
                 local v = root.AssemblyLinearVelocity
-                local lift = math.clamp(sink * 6, 0, 14)   -- softer the closer you are to the surface, capped so it never feels like a snap
+                local lift = math.clamp(sink * 4, 0, 8)   -- softer the closer you are to the surface, capped so it never feels like a snap
                 root.AssemblyLinearVelocity = Vector3.new(v.X, math.max(v.Y, lift), v.Z)
             end
         end
@@ -4183,7 +4242,7 @@ do
     end
     local function want(p)
         local b = base[p] or p.MaxActivationDistance
-        return math.max(b, tonumber(S.reachDist) or 17)
+        return math.max(b, math.min(tonumber(S.reachDist) or 14, 22))
     end
     local function apply(p)
         if not p.Parent then return end
@@ -4259,47 +4318,95 @@ do
         local c = g.cur
         if not c then return end
         g.cur = nil
+        for _, cn in ipairs(c.conns or {}) do cn:Disconnect() end
         pcall(function() if FH.touch or S.mobileGrab then FH.uiPress(c.p, false) end end)
         pcall(function() c.p:InputHoldEnd() end)
     end
     local function begin(p)
-        local hold = (FH.holdTime and FH.holdTime(p) or p.HoldDuration) + 0.15
-        g.cur = {p = p, t0 = os.clock(), hold = hold}
+        local hold = math.max(1.4, (FH.holdTime and FH.holdTime(p) or p.HoldDuration) + 0.15)   -- retry every 1.4 s while interacting
+        local c = {p = p, t0 = os.clock(), hold = hold, conns = {}}
+        g.cur = c
+        local function began() if not c.began then c.began = os.clock() end end   -- the game really started the hold: the bar may move
+        c.conns[1] = p.PromptButtonHoldBegan:Connect(began)
+        c.conns[2] = p.Triggered:Connect(began)
         pcall(function()
             p.RequiresLineOfSight = false
             p.Exclusivity = Enum.ProximityPromptExclusivity.AlwaysShow
             if FH.selfMark then FH.selfMark[p] = true end
+            if FH.holdTime then p.HoldDuration = FH.holdTime(p) end   -- the real hold time (an earlier fire leaves it at 0)
             p:InputHoldBegin()   -- hold it down
         end)
         if FH.touch or S.mobileGrab then pcall(FH.uiPress, p, true) end   -- phones: the game's own round button too
     end
+    -- value of a brainrot button ($ per second, then rarity) so BEST can pick the most valuable one in reach
+    function g.valueOf(p)
+        local ok, rank, income = pcall(FH.brainrotInfo, p)
+        if not ok then return 0, 0 end
+        local v = 0
+        if income then
+            local ok2, n = pcall(FH.incomeValue, income)
+            if ok2 and tonumber(n) then v = tonumber(n) end
+        end
+        return v, tonumber(rank) or 0
+    end
     function g.step()
+        if os.clock() - FH.joinAt < 6 then return end   -- quiet period right after joining
         local _, hum, root = getChar()
-        if not (S.grab2 and hum and root and hum.Health > 0 and not S.anchor) then g.stop() return end
-        if carrying or LP:GetAttribute("Stealing") == true then g.stop() return end   -- holding one: nothing to grab
-        local c, now = g.cur, os.clock()
+        if not (S.grab2 and hum and root and hum.Health > 0 and not S.anchor) then g.stop() g.wasBusy = false return end
+        local now = os.clock()
+        if carrying or LP:GetAttribute("Stealing") == true then   -- holding one: nothing to grab
+            if g.cur or not g.wasBusy then g.doneAt = now end      -- the hold worked: the bar flashes 100%
+            g.stop()
+            g.wasBusy = true
+            return
+        end
+        if g.wasBusy then   -- NOT stealing any more (delivered / dropped / died): it starts over by itself
+            g.wasBusy = false
+            g.tries, g.skip = setmetatable({}, weak), setmetatable({}, weak)
+        end
+        local c = g.cur
         if c then
             local p = c.p
             if not (p.Parent and p.Enabled and g.shown[p]) then
                 g.stop()
-            elseif now - c.t0 >= c.hold then   -- this hold is done: one direct fire in case it did not register, then go again
+            elseif not c.began and now - c.t0 > 0.35 then   -- the bar is not moving: the hold did not register, so try again right now
                 pcall(fire, p)
                 g.tries[p] = (g.tries[p] or 0) + 1
-                if g.tries[p] >= 8 then g.skip[p], g.tries[p] = now + 3, 0 end   -- a stubborn one is skipped for 3 s
+                if g.tries[p] >= 6 then g.skip[p], g.tries[p] = now + 2, 0 end   -- a stubborn one rests for 2 s so others get a turn
+                g.stop()
+            elseif now - c.t0 >= c.hold then   -- 1.4 s are up: one direct fire, let go, and try again (the next pick happens right away)
+                pcall(fire, p)
                 g.stop()
             else
                 return
             end
         end
-        local best, bd = nil, math.huge   -- the nearest button the game is showing
+        -- every button the game is showing that Auto Grab may use
+        local cands = {}
         for p in pairs(g.shown) do
             if p.Parent and p.Enabled and (g.skip[p] or 0) <= now and matches(p) and not (FH.skipPrompt and FH.skipPrompt(p)) then
                 local pos = posOf(p)
                 local d = pos and (pos - root.Position).Magnitude or 0
-                if d < bd then best, bd = p, d end
+                local reach = (p.MaxActivationDistance or 10) + ((S.extraReach and S.reachDist) or 0) + 4
+                if d <= reach then   -- only buttons really in reach: grabbing from far away is what gets you kicked
+                    cands[#cands + 1] = {p = p, d = d}
+                end
             end
         end
-        if best then begin(best) end
+        if #cands == 0 then return end
+        local pick = cands[1]
+        if #cands > 1 then
+            if S.grabNear then   -- NEAREST mode
+                for _, e in ipairs(cands) do if e.d < pick.d then pick = e end end
+            else                 -- BEST mode (default): the most valuable brainrot in reach, nearest wins a tie
+                for _, e in ipairs(cands) do e.v, e.r = g.valueOf(e.p) end
+                pick = nil
+                for _, e in ipairs(cands) do
+                    if not pick or e.v > pick.v or (e.v == pick.v and (e.r > pick.r or (e.r == pick.r and e.d < pick.d))) then pick = e end
+                end
+            end
+        end
+        if pick then begin(pick.p) end
     end
     on(PPS.PromptShown, function(p) g.shown[p] = true pcall(g.step) end)   -- right as the button appears
     on(PPS.PromptHidden, function(p)
@@ -4310,11 +4417,78 @@ do
     on(LP.CharacterAdded, function() g.stop() g.tries = setmetatable({}, weak) g.skip = setmetatable({}, weak) end)
 end
 
+--// BEST / NEAREST switch and the steal progress bar, stuck to the open/close bubble (they move with it)
+do
+    local pill = make("TextButton", {
+        Name = "FlurryGrabMode", Size = UDim2.fromOffset(84, 24), Position = UDim2.new(1, 6, 0, 0),
+        BackgroundColor3 = PANEL, Text = "", AutoButtonColor = false, BorderSizePixel = 0, ZIndex = 5,
+    }, bubble)
+    corner(pill, 12)
+    local pStroke = make("UIStroke", {Thickness = 1.8, Color = A1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, pill)
+    local pLbl = make("TextLabel", {
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 12,
+        TextColor3 = WHITE, Text = "", ZIndex = 6,
+    }, pill)
+    local function renderPill()
+        if S.grabNear then
+            pLbl.Text, pStroke.Color = "NEAREST", Color3.fromRGB(255, 190, 70)
+        else
+            pLbl.Text, pStroke.Color = "BEST", Color3.fromRGB(80, 230, 130)
+        end
+    end
+    renderPill()
+    pill.MouseButton1Click:Connect(function()
+        S.grabNear = not S.grabNear
+        renderPill()
+        if FH.g3 then FH.g3.stop() end   -- pick again with the new mode
+        notify(S.grabNear and "Auto Grab: steals the NEAREST" or "Auto Grab: steals the BEST")
+    end)
+
+    local bar = make("Frame", {
+        Name = "FlurryGrabBar", Size = UDim2.fromOffset(230, 22), AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -84),
+        BackgroundColor3 = PANEL, BorderSizePixel = 0, Visible = false, ZIndex = 5, ClipsDescendants = true,
+    }, gui)   -- bottom middle of the screen, just above the tools (hotbar) bar
+    corner(bar, 11)
+    make("UIStroke", {Thickness = 1.6, Color = A1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, bar)
+    local fill = make("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = A1, BorderSizePixel = 0, ZIndex = 6}, bar)
+    corner(fill, 11)
+    local txt = make("TextLabel", {
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 12,
+        TextColor3 = WHITE, TextStrokeTransparency = 0.5, Text = "", ZIndex = 7,
+    }, bar)
+    task.spawn(function()
+        while gui.Parent do
+            task.wait(0.05)
+            pcall(function()
+                local g = FH.g3
+                local now = os.clock()
+                local c = g and g.cur
+                if c then   -- holding a Steal button: how far along the hold is
+                    local f = math.clamp((now - (c.began or c.t0)) / math.max(c.hold, 0.6), 0, 0.97)   -- climbs smoothly 0% -> up to 97% while holding
+                    bar.Visible = true
+                    fill.BackgroundColor3 = c.began and A1 or Color3.fromRGB(255, 190, 70)
+                    fill.Size = UDim2.fromScale(f, 1)
+                    g.lastF = f
+                    txt.Text = c.began and ("Stealing " .. math.floor(f * 100 + 0.5) .. "%") or "Not moving - trying again"
+                elseif g and g.doneAt and now - g.doneAt < 1 then   -- it worked: the bar slides on to 100% instead of jumping
+                    bar.Visible = true
+                    fill.BackgroundColor3 = Color3.fromRGB(60, 200, 110)
+                    local f = (g.lastF or 0) + (1 - (g.lastF or 0)) * math.clamp((now - g.doneAt) / 0.35, 0, 1)
+                    fill.Size = UDim2.fromScale(f, 1)
+                    txt.Text = "Stolen " .. math.floor(f * 100 + 0.5) .. "%" .. (f >= 1 and " ✓" or "")
+                else
+                    bar.Visible = false
+                end
+            end)
+        end
+    end)
+end
+
 if S.esp then refreshESP() end
 FH.timerRefresh()   -- the base-unlock list now always runs, with or without the saved S.baseTimerEsp 3D setting
 on(RunService.Heartbeat, function() if S.lagOn and S.lagPulse then pcall(applyLag) end end)
 on(RunService.Stepped, function() if S.lagOn and S.lagPulse then pcall(applyLag) end end)
 applyLag()
-task.delay(0.4, FH.fpsBoost)   -- FPS Boost starts automatically when the script runs
+task.delay(15, FH.fpsBoost)   -- FPS Boost starts on its own, but only after the quiet period after joining
 pcall(function() local env = (getgenv and getgenv()) or _G env.FlurrysHubUnload = unload end)
 notify(loadedConfig and "Flurry's Hub loaded (saved config applied)" or "Flurry's Hub loaded")
