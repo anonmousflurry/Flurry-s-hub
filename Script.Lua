@@ -1,5 +1,151 @@
 if not game:IsLoaded() then game.Loaded:Wait() end
 task.wait(0.3)
+do   -- KEY SYSTEM: the full script below only loads after a valid key (1 hour per key, counted by the device clock, works offline)
+    local HttpService = game:GetService("HttpService")
+    local Players = game:GetService("Players")
+    local FILE, DURATION, SECRET = "FlurrysHub_key.json", 3600, "flurry~gate~7Hq2"
+    local KEYS = {   -- only the scrambled form of each key is stored here, not the key itself
+        ["32eb85da2157e56d"] = true, ["ae0bcf63859e0c51"] = true, ["7d6ba8aa42763408"] = true,
+        ["62cdcf868dc8e679"] = true, ["1c9d96a90ba8ac8b"] = true,
+    }
+    local LIFETIME = {["87f1ddca45444c26"] = true, ["f44d714f2fc5fff1"] = true}   -- 2 keys that never expire
+    for kh in pairs(LIFETIME) do KEYS[kh] = true end
+    local function hash(s)
+        local a, b = 7, 11
+        for i = 1, #s do
+            local c = s:byte(i)
+            a = (a * 131 + c) % 4294967291
+            b = (b * 257 + c) % 4294967279
+        end
+        return string.format("%08x%08x", a, b)
+    end
+    local dev = "nodev"
+    pcall(function() dev = game:GetService("RbxAnalyticsService"):GetClientId() end)   -- identifies this device
+    if dev == "nodev" then pcall(function() dev = gethwid() end) end
+    dev = hash(tostring(dev) .. "|dev")
+
+    local data   -- {key = hash of the active key, start = when it was first used, last = latest time seen, used = {hash = true}}
+    local function sigOf(d)
+        local u = {}
+        for k in pairs(d.used or {}) do u[#u + 1] = k end
+        table.sort(u)
+        return hash(table.concat({dev, tostring(d.key), tostring(d.start), tostring(d.last), table.concat(u, ","), SECRET}, "|"))
+    end
+    local function save()
+        if not writefile or not data then return end
+        data.sig = sigOf(data)
+        pcall(function() writefile(FILE, HttpService:JSONEncode({dev = dev, key = data.key, start = data.start, last = data.last, used = data.used, sig = data.sig})) end)
+    end
+    local function load()
+        if not (isfile and readfile) then return end
+        local ok, d = pcall(function() return isfile(FILE) and HttpService:JSONDecode(readfile(FILE)) end)
+        if not ok or type(d) ~= "table" or d.dev ~= dev or type(d.used) ~= "table" then return end   -- other device / damaged
+        if d.sig ~= sigOf(d) then return end   -- edited by hand
+        data = d
+    end
+    load()
+    data = data or {used = {}}
+
+    local clockBack = false
+    local function remaining()
+        if not (data.key and data.start) then return 0 end
+        local now = os.time()
+        if LIFETIME[data.key] then return math.huge end   -- lifetime key: never expires, clock changes do not matter
+        if data.last and now < data.last - 120 then clockBack = true return 0 end   -- the clock was turned back: no time
+        if now > (data.last or 0) then data.last = now end
+        return data.start + DURATION - now
+    end
+    local function fmt(t)
+        if t == math.huge then return "Lifetime" end
+        t = math.max(0, math.floor(t))
+        return string.format("%d:%02d:%02d", t // 3600, (t % 3600) // 60, t % 60)
+    end
+
+    local function watch()   -- while the script runs: keep the clock saved and shut it down when the hour is over
+        task.spawn(function()
+            while true do
+                task.wait(2)
+                local r = remaining()
+                if r <= 0 then
+                    pcall(function() local env = (getgenv and getgenv()) or _G if env.FlurrysHubUnload then env.FlurrysHubUnload() end end)
+                    local g = Instance.new("ScreenGui") g.Name = "FlurryKeyExpired" g.ResetOnSpawn = false
+                    pcall(function() g.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
+                    if not g.Parent then g.Parent = Players.LocalPlayer:WaitForChild("PlayerGui") end
+                    local l = Instance.new("TextLabel", g)
+                    l.Size, l.Position, l.AnchorPoint = UDim2.fromOffset(280, 44), UDim2.new(0.5, 0, 0, 20), Vector2.new(0.5, 0)
+                    l.BackgroundColor3, l.TextColor3, l.Font, l.TextSize = Color3.fromRGB(27, 21, 48), Color3.fromRGB(255, 120, 120), Enum.Font.GothamBold, 14
+                    l.Text = "Key expired - run the script again with a new key"
+                    l.TextWrapped = true
+                    Instance.new("UICorner", l).CornerRadius = UDim.new(0, 10)
+                    task.delay(8, function() g:Destroy() end)
+                    save()
+                    return
+                end
+                if math.floor(os.clock()) % 10 < 2 then save() end
+            end
+        end)
+    end
+
+    pcall(function() local env = (getgenv and getgenv()) or _G env.FlurryKeyLeft = function() return remaining() end end)   -- the Misc tab shows this
+    if remaining() > 0 then save() watch() else
+        local why = clockBack and "Your device clock was turned back." or (data.key and "Your key has expired. Enter a new one." or "Enter your key to continue.")
+        local gui = Instance.new("ScreenGui")
+        gui.Name, gui.ResetOnSpawn, gui.DisplayOrder, gui.IgnoreGuiInset = "FlurryKey", false, 1000, true
+        pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
+        if not gui.Parent then gui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui") end
+        local BG, ACC, TXT = Color3.fromRGB(27, 21, 48), Color3.fromRGB(255, 82, 100), Color3.fromRGB(245, 240, 255)
+        local panel = Instance.new("Frame", gui)
+        panel.Size, panel.Position, panel.AnchorPoint = UDim2.fromOffset(310, 214), UDim2.fromScale(0.5, 0.5), Vector2.new(0.5, 0.5)
+        panel.BackgroundColor3, panel.BorderSizePixel = BG, 0
+        Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 16)
+        local st = Instance.new("UIStroke", panel) st.Color, st.Thickness = ACC, 2
+        local function label(text, y, h, size, color, font)
+            local l = Instance.new("TextLabel", panel)
+            l.BackgroundTransparency, l.Position, l.Size = 1, UDim2.fromOffset(12, y), UDim2.new(1, -24, 0, h)
+            l.Text, l.TextSize, l.TextColor3, l.Font, l.TextWrapped = text, size, color or TXT, font or Enum.Font.GothamBold, true
+            return l
+        end
+        label("Flurry's Hub", 10, 28, 22)
+        local msg = label(why, 40, 36, 13, Color3.fromRGB(200, 190, 230), Enum.Font.GothamMedium)
+        local box = Instance.new("TextBox", panel)
+        box.Size, box.Position = UDim2.new(1, -24, 0, 40), UDim2.fromOffset(12, 82)
+        box.BackgroundColor3, box.TextColor3, box.PlaceholderColor3 = Color3.fromRGB(42, 33, 72), TXT, Color3.fromRGB(150, 140, 185)
+        box.PlaceholderText, box.Text, box.ClearTextOnFocus, box.TextSize, box.Font = "20 digit key", "", false, 18, Enum.Font.GothamBold
+        Instance.new("UICorner", box).CornerRadius = UDim.new(0, 10)
+        local btn = Instance.new("TextButton", panel)
+        btn.Size, btn.Position = UDim2.new(1, -24, 0, 44), UDim2.fromOffset(12, 132)
+        btn.BackgroundColor3, btn.TextColor3, btn.Text, btn.TextSize, btn.Font, btn.AutoButtonColor = ACC, Color3.fromRGB(255, 255, 255), "Check Key", 17, Enum.Font.GothamBold, true
+        Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 12)
+        label("Each key lasts 1 hour from the first time you use it.", 182, 24, 11, Color3.fromRGB(150, 140, 185), Enum.Font.Gotham)
+        local ok, busy = false, false
+        local function submit()
+            if busy or ok then return end
+            local typed = box.Text:gsub("%D", "")
+            if #typed ~= 20 then msg.Text, msg.TextColor3 = "The key has 20 digits.", Color3.fromRGB(255, 130, 130) return end
+            local kh = hash(typed)
+            if not KEYS[kh] then msg.Text, msg.TextColor3 = "Wrong key.", Color3.fromRGB(255, 130, 130) return end
+            if data.used[kh] and data.key ~= kh then msg.Text, msg.TextColor3 = "This key was already used on this device.", Color3.fromRGB(255, 130, 130) return end
+            if data.key ~= kh then   -- first time: the hour starts now
+                data.key, data.start, data.last = kh, os.time(), os.time()
+                data.used[kh] = true
+                clockBack = false
+                save()
+            end
+            local r = remaining()
+            if r <= 0 then msg.Text, msg.TextColor3 = clockBack and "Your device clock was turned back." or "This key has expired.", Color3.fromRGB(255, 130, 130) return end
+            ok = true
+            msg.Text, msg.TextColor3 = "Unlocked - " .. fmt(r) .. " left", Color3.fromRGB(110, 235, 150)
+            save()
+        end
+        btn.Activated:Connect(submit)
+        box.FocusLost:Connect(function(enter) if enter then submit() end end)
+        repeat task.wait(0.1) until ok or not gui.Parent
+        task.wait(1.2)
+        gui:Destroy()
+        if not ok then return end
+        watch()
+    end
+end
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
@@ -2824,6 +2970,28 @@ function FH.doChatCommand(cmdWord, cmdLabel)
     else
         notify("Admin Panel: couldn't send the chat command")
     end
+end
+section(pMisc, "Key")
+do
+    local keyLbl = label(pMisc, "Time left: ...")
+    keyLbl.TextColor3, keyLbl.Font, keyLbl.TextSize = WHITE, Enum.Font.GothamBold, 14
+    task.spawn(function()
+        while gui.Parent do
+            pcall(function()
+                local env = (getgenv and getgenv()) or _G
+                local left = env.FlurryKeyLeft and env.FlurryKeyLeft()
+                if not left then keyLbl.Text = "Time left: no key" return end
+                if left == math.huge then
+                    keyLbl.Text, keyLbl.TextColor3 = "Time left: Lifetime", Color3.fromRGB(110, 235, 150)
+                    return
+                end
+                left = math.max(0, math.floor(left))
+                keyLbl.Text = string.format("Time left: %d:%02d:%02d", left // 3600, (left % 3600) // 60, left % 60)
+                keyLbl.TextColor3 = left < 300 and Color3.fromRGB(255, 120, 120) or WHITE   -- red in the last 5 minutes
+            end)
+            task.wait(1)
+        end
+    end)
 end
 section(pMisc, "Config")
 toggle(pMisc, "Auto Load Saved Config", "autoLoad")
