@@ -4,6 +4,7 @@ do   -- KEY SYSTEM: the full script below only loads after a valid key (1 hour p
     local HttpService = game:GetService("HttpService")
     local Players = game:GetService("Players")
     local FILE, DURATION, SECRET = "FlurrysHub_key.json", 3600, "flurry~gate~7Hq2"
+    local SERVER_URL = ""   -- paste your deployed Apps Script /exec URL here to make keys single-use across devices (see setup notes); left blank = old per-device-only check
     local KEYS = {   -- only the scrambled form of each key is stored here, not the key itself
         ["32eb85da2157e56d"] = true, ["ae0bcf63859e0c51"] = true, ["7d6ba8aa42763408"] = true,
         ["62cdcf868dc8e679"] = true, ["1c9d96a90ba8ac8b"] = true,
@@ -23,6 +24,30 @@ do   -- KEY SYSTEM: the full script below only loads after a valid key (1 hour p
     pcall(function() dev = game:GetService("RbxAnalyticsService"):GetClientId() end)   -- identifies this device
     if dev == "nodev" then pcall(function() dev = gethwid() end) end
     dev = hash(tostring(dev) .. "|dev")
+
+    -- best-effort POST to the Apps Script endpoint; tries every request function an executor might expose
+    local function postJSON(url, tbl)
+        local body = HttpService:JSONEncode(tbl)
+        local opts = {Url = url, Method = "POST", Headers = {["Content-Type"] = "application/json"}, Body = body}
+        for _, fn in ipairs({request, http_request, syn and syn.request}) do
+            if typeof(fn) == "function" then
+                local ok, res = pcall(fn, opts)
+                if ok and res and (res.Body or res.body) then return true, res.Body or res.body end
+            end
+        end
+        local ok, res = pcall(function() return HttpService:RequestAsync(opts) end)
+        if ok and res and res.Body then return true, res.Body end
+        return false, nil
+    end
+    -- asks the server whether this key is free, and claims it for this device if so. true/false/nil (nil = could not reach the server)
+    local function claimOnServer(kh)
+        if SERVER_URL == "" then return nil end
+        local ok, body = postJSON(SERVER_URL, {key = kh, dev = dev})
+        if not ok or not body then return nil end
+        local ok2, resp = pcall(function() return HttpService:JSONDecode(body) end)
+        if not ok2 or type(resp) ~= "table" then return nil end
+        return resp
+    end
 
     local data   -- {key = hash of the active key, start = when it was first used, last = latest time seen, used = {hash = true}}
     local function sigOf(d)
@@ -125,8 +150,23 @@ do   -- KEY SYSTEM: the full script below only loads after a valid key (1 hour p
             local kh = hash(typed)
             if not KEYS[kh] then msg.Text, msg.TextColor3 = "Wrong key.", Color3.fromRGB(255, 130, 130) return end
             if data.used[kh] and data.key ~= kh then msg.Text, msg.TextColor3 = "This key was already used on this device.", Color3.fromRGB(255, 130, 130) return end
-            if data.key ~= kh then   -- first time: the hour starts now
-                data.key, data.start, data.last = kh, os.time(), os.time()
+            if data.key ~= kh then   -- first time this key is entered on this device
+                if SERVER_URL ~= "" then
+                    busy = true
+                    msg.Text, msg.TextColor3 = "Checking key...", Color3.fromRGB(255, 215, 90)
+                    local resp = claimOnServer(kh)
+                    busy = false
+                    if resp == nil then
+                        msg.Text, msg.TextColor3 = "Could not reach the key server. Check your connection and try again.", Color3.fromRGB(255, 130, 130)
+                        return   -- fails CLOSED: with a server configured, a key is never accepted without checking in with it
+                    elseif not resp.ok then
+                        msg.Text, msg.TextColor3 = (resp.reason == "used") and "This key is already in use on another device." or "That key could not be verified.", Color3.fromRGB(255, 130, 130)
+                        return
+                    end
+                    data.key, data.start, data.last = kh, tonumber(resp.start) or os.time(), os.time()   -- the server's claim time, not this device's clock
+                else
+                    data.key, data.start, data.last = kh, os.time(), os.time()   -- no server configured: old per-device-only check
+                end
                 data.used[kh] = true
                 clockBack = false
                 save()
