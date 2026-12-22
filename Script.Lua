@@ -885,7 +885,7 @@ task.spawn(function()
 end)
 FH.adSafe, FH.adTime = nil, 0
 function FH.antiDieTick()
-    if os.clock() - FH.joinAt < 6 then return end   -- quiet period right after joining
+    if os.clock() - math.max(FH.joinAt or 0, FH.charAt or 0) < 6 then return end   -- quiet period right after joining or respawning
     if not S.antiDie or manualDeath then return end
     local char, hum, root = getChar()
     if not (char and hum and root) then return end
@@ -1467,11 +1467,15 @@ function FH.rawTargetSpeed()
     FH.rampPos = nil
     return S.speedOn and math.min(tonumber(S.speed) or 16, 70) or nil   -- walk speed tops out at 70
 end
--- speed changes are eased in (at most 30 speed per second) instead of jumping, e.g. at the moment of a pickup
+FH.charAt = os.clock()
+on(LP.CharacterAdded, function() FH.charAt = os.clock() end)   -- a fresh spawn is watched most closely: ease speed in right after it, even for Walk Speed
+-- speed changes are eased in (at most 30 speed per second) instead of jumping, e.g. at the moment of a pickup.
+-- for a few seconds right after you (re)spawn, Walk Speed eases in too - jumping straight to a high speed the instant you spawn is one of the easiest things for a server to notice
 function FH.targetSpeed()
     local target = FH.rawTargetSpeed()
     if not target then FH.easeSpd, FH.easeAt = nil, nil return nil end
-    if not carrying then FH.easeSpd, FH.easeAt = target, nil return target end   -- Walk Speed: your selected speed right away, no easing
+    local justSpawned = os.clock() - math.max(FH.joinAt or 0, FH.charAt or 0) < 4
+    if not carrying and not justSpawned then FH.easeSpd, FH.easeAt = target, nil return target end   -- Walk Speed, once past the spawn window: your selected speed right away, no easing
     local now = os.clock()
     local dt = math.min(now - (FH.easeAt or now), 0.1)
     FH.easeAt = now
@@ -4559,7 +4563,7 @@ do
         return v, tonumber(rank) or 0
     end
     function g.step()
-        if os.clock() - FH.joinAt < 6 then return end   -- quiet period right after joining
+        if os.clock() - math.max(FH.joinAt or 0, FH.charAt or 0) < 6 then return end   -- quiet period right after joining or respawning
         local _, hum, root = getChar()
         if not (S.grab2 and hum and root and hum.Health > 0 and not S.anchor) then g.stop() g.wasBusy = false return end
         local now = os.clock()
