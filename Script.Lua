@@ -1285,6 +1285,7 @@ end
 function FH.targetSpeed()
     local target = FH.rawTargetSpeed()
     if not target then FH.easeSpd, FH.easeAt = nil, nil return nil end
+    if not carrying then FH.easeSpd, FH.easeAt = target, nil return target end   -- Walk Speed: your selected speed right away, no easing
     local now = os.clock()
     local dt = math.min(now - (FH.easeAt or now), 0.1)
     FH.easeAt = now
